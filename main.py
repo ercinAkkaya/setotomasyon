@@ -117,4 +117,9 @@ if __name__ == "__main__":
         sys.exit(1)
     except Exception as exc:
         print(f"\nHata: {exc}", file=sys.stderr)
+        if "desteklenen ses dosyası bulunamadı" in str(exc):
+            print(
+                "\nGrafik arayüz için: python gui.py  (veya ./HarmonikMiks.sh)",
+                file=sys.stderr,
+            )
         sys.exit(1)

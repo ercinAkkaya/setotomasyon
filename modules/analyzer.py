@@ -4,12 +4,15 @@ Ses analiz modülü — Librosa ile BPM ve tonalite (key) tespiti.
 
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
 import librosa
 import numpy as np
+import soundfile as sf
 
 from config import AnalysisConfig
 from modules.camelot import KEY_TO_CAMELOT
@@ -99,19 +102,23 @@ def analyze_track(path: Path, config: AnalysisConfig) -> TrackAnalysis:
     """
     Tek bir ses dosyasını analiz eder.
 
-    Args:
-        path: Ses dosyası yolu (MP3/WAV vb.)
-        config: Analiz yapılandırması
-
-    Returns:
-        TrackAnalysis nesnesi
+    BPM/tonalite için yalnızca dosyanın başı yüklenir (max_analysis_seconds);
+    toplam süre metadata'dan okunur — miks planlaması doğru kalır.
     """
-    y, sr = librosa.load(str(path), sr=config.sample_rate, mono=True)
+    load_kwargs: dict = {"sr": config.sample_rate, "mono": True}
+    if config.max_analysis_seconds > 0:
+        load_kwargs["duration"] = config.max_analysis_seconds
+
+    y, sr = librosa.load(str(path), **load_kwargs)
 
     bpm = _estimate_bpm(y, sr, config.hop_length)
     bpm = _normalize_detected_bpm(bpm)
     key_name, camelot = _estimate_key(y, sr)
-    duration = librosa.get_duration(y=y, sr=sr)
+
+    try:
+        duration = float(sf.info(str(path)).duration)
+    except Exception:
+        duration = librosa.get_duration(path=str(path))
 
     return TrackAnalysis(
         path=path,
@@ -121,6 +128,15 @@ def analyze_track(path: Path, config: AnalysisConfig) -> TrackAnalysis:
         camelot=camelot,
         duration_seconds=round(duration, 2),
     )
+
+
+def _worker_count(config: AnalysisConfig, file_count: int) -> int:
+    if file_count <= 1:
+        return 1
+    if config.parallel_workers > 0:
+        return min(config.parallel_workers, file_count)
+    cpus = os.cpu_count() or 4
+    return min(cpus, file_count, 6)
 
 
 def analyze_files(
@@ -146,11 +162,22 @@ def analyze_files(
             f"Desteklenen uzantılar: {extensions}"
         )
 
-    results = []
-    for filepath in valid:
+    results: list[TrackAnalysis] = []
+    workers = _worker_count(config, len(valid))
+
+    def _run_one(filepath: Path) -> TrackAnalysis:
         if on_progress:
             on_progress(filepath.name)
-        results.append(analyze_track(filepath, config))
+        return analyze_track(filepath, config)
+
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(_run_one, p): p for p in valid}
+            by_path = {futures[f]: f.result() for f in as_completed(futures)}
+        results = [by_path[p] for p in valid]
+    else:
+        for filepath in valid:
+            results.append(_run_one(filepath))
 
     return results
 
@@ -182,9 +209,20 @@ def analyze_directory(
             f"Desteklenen uzantılar: {extensions}"
         )
 
-    results = []
-    for filepath in files:
+    results: list[TrackAnalysis] = []
+    workers = _worker_count(config, len(files))
+
+    def _run_one(filepath: Path) -> TrackAnalysis:
         print(f"  Analiz ediliyor: {filepath.name}")
-        results.append(analyze_track(filepath, config))
+        return analyze_track(filepath, config)
+
+    if workers > 1:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {pool.submit(_run_one, p): p for p in files}
+            by_path = {futures[f]: f.result() for f in as_completed(futures)}
+        results = [by_path[p] for p in files]
+    else:
+        for filepath in files:
+            results.append(_run_one(filepath))
 
     return results

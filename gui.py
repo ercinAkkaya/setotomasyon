@@ -139,14 +139,14 @@ class HarmonicMixApp(tk.Tk):
         self.vid_cf_var = tk.DoubleVar(value=2.0)
         ttk.Spinbox(video_frame, from_=0.5, to=10, increment=0.5, textvariable=self.vid_cf_var, width=8).grid(row=0, column=1, sticky="w", padx=4)
         ttk.Label(video_frame, text="Cozunurluk:").grid(row=1, column=0, sticky="w", pady=4)
-        self.resolution_var = tk.StringVar(value="4k")
+        self.resolution_var = tk.StringVar(value="1080p")
         ttk.Combobox(
             video_frame, textvariable=self.resolution_var,
             values=["1080p", "4k"], width=12, state="readonly",
         ).grid(row=1, column=1, sticky="w", pady=4)
         ttk.Label(
             video_frame,
-            text="4K = 3840x2160 | 1080p = 1920x1080\n16:9 YouTube, CRF yuksek kalite",
+            text="1080p önerilir (hızlı, YouTube kalitesi)\n4K = 4x daha yavaş encode",
             font=("Segoe UI", 8),
         ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(2, 0))
         ttk.Label(video_frame, text="Video bitince:").grid(row=3, column=0, sticky="w", pady=4)

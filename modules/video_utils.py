@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 _HW_ENCODER_CACHE: list[str] | None = None
@@ -18,6 +19,17 @@ def require_ffmpeg() -> None:
             "Video isleme icin ffmpeg ve ffprobe gerekli. "
             "https://ffmpeg.org/download.html adresinden kurun ve PATH'e ekleyin."
         )
+
+
+def has_ffmpeg_filter(name: str) -> bool:
+    """ffmpeg derlemesinde belirtilen filtre mevcut mu?"""
+    require_ffmpeg()
+    proc = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-filters"],
+        capture_output=True,
+        text=True,
+    )
+    return name in (proc.stdout or "")
 
 
 def probe_duration(path: Path) -> float:
@@ -75,7 +87,21 @@ def reset_encoder_cache() -> None:
     _HW_ENCODER_CACHE = None
 
 
-def _detect_hw_encoder(crf: int) -> list[str] | None:
+def _videotoolbox_args(crf: int, level: str = "4.2") -> list[str]:
+    """macOS donanım H.264 — libx264'e göre çok daha hızlı, aynı görsel kalite."""
+    q = str(max(55, min(80, 100 - crf * 2)))
+    return [
+        "-c:v", "h264_videotoolbox",
+        "-q:v", q,
+        "-profile:v", "high",
+        "-level", level,
+        "-pix_fmt", "yuv420p",
+        "-movflags", "+faststart",
+        "-allow_sw", "1",
+    ]
+
+
+def _detect_hw_encoder(crf: int, h264_level: str = "4.2") -> list[str] | None:
     """Calisan donanim encoder'ini bulur (yuksek kalite ayarlari)."""
     global _HW_ENCODER_CACHE
     if _HW_ENCODER_CACHE is not None:
@@ -84,6 +110,9 @@ def _detect_hw_encoder(crf: int) -> list[str] | None:
     encoders = _ffmpeg_encoders_text()
     cq = str(max(18, crf))  # NVENC CQ ~ CRF
     candidates: list[list[str]] = []
+
+    if sys.platform == "darwin" and "h264_videotoolbox" in encoders:
+        candidates.append(_videotoolbox_args(crf, h264_level))
     if "h264_nvenc" in encoders:
         candidates.append(["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", cq])
     if "h264_qsv" in encoders:
@@ -93,7 +122,10 @@ def _detect_hw_encoder(crf: int) -> list[str] | None:
 
     for cand in candidates:
         if _encoder_test_passes(cand):
-            _HW_ENCODER_CACHE = cand + ["-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+            cache = list(cand)
+            if "-pix_fmt" not in cache:
+                cache.extend(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+            _HW_ENCODER_CACHE = cache
             return _HW_ENCODER_CACHE
 
     _HW_ENCODER_CACHE = []
@@ -112,7 +144,7 @@ def video_encode_args(
     Donanim encoder calismazsa libx264 yuksek kaliteye duser.
     """
     if prefer_hw:
-        hw = _detect_hw_encoder(crf)
+        hw = _detect_hw_encoder(crf, h264_level)
         if hw:
             return hw
     return _libx264_args(crf, preset, h264_level)
@@ -127,7 +159,10 @@ def _is_hw_encoder_error(message: str) -> bool:
     lower = message.lower()
     return any(
         token in lower
-        for token in ("nvenc", "qsv", "amf", "driver does not support", "error while opening encoder")
+        for token in (
+            "nvenc", "qsv", "amf", "videotoolbox",
+            "driver does not support", "error while opening encoder",
+        )
     )
 
 

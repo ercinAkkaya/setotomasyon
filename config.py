@@ -47,6 +47,10 @@ class AnalysisConfig:
 
     sample_rate: int = 22050
     hop_length: int = 512
+    # BPM/tonalite için yüklenen süre (0 = tüm dosya). 90 sn DJ analizi için yeterli.
+    max_analysis_seconds: float = 90.0
+    # Paralel analiz işçi sayısı (0 = otomatik, CPU sayısına göre)
+    parallel_workers: int = 0
 
 
 @dataclass

@@ -1,16 +1,21 @@
 """
-Video uzerine ortalanmis metin katmani (drawtext).
-Referans: buyuk beyaz bold sans-serif, ekran ortasi.
+Video uzerine ortalanmis metin katmani.
+
+drawtext (ffmpeg-full) varsa onu kullanir; yoksa Pillow + overlay filtresi.
 """
 
 from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from pathlib import Path
+from typing import Callable, Optional
 
 from config import VideoConfig
-from modules.video_utils import run_ffmpeg, video_encode_args
+from modules.video_utils import has_ffmpeg_filter, run_ffmpeg, video_encode_args
+
+LogFn = Optional[Callable[[str], None]]
 
 
 def _escape_drawtext(text: str) -> str:
@@ -85,17 +90,29 @@ def build_drawtext_filter(config: VideoConfig) -> str:
     )
 
 
-def apply_text_overlay(
+def _render_text_overlay_png(config: VideoConfig, png_path: Path) -> None:
+    """Pillow ile seffaf PNG metin katmani (drawtext olmayan ffmpeg icin)."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    text = config.overlay_text.strip().upper()
+    size = overlay_font_size(config)
+    font = ImageFont.truetype(str(find_bold_font()), size)
+
+    img = Image.new("RGBA", (config.width, config.height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    bbox = draw.textbbox((0, 0), text, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    x = (config.width - tw) // 2 - bbox[0]
+    y = (config.height - th) // 2 - bbox[1]
+    draw.text((x, y), text, font=font, fill=config.overlay_color)
+    img.save(png_path, "PNG")
+
+
+def _apply_drawtext_overlay(
     input_video: Path,
     output_video: Path,
     config: VideoConfig,
-    log=None,
-) -> Path:
-    """Videonun ortasina metin yazar."""
-    if log:
-        log(f"  Metin katmani: \"{config.overlay_text.strip().upper()}\" (ortada)")
-
-    vf = build_drawtext_filter(config)
+) -> None:
     enc = video_encode_args(
         crf=config.crf,
         preset=config.encode_preset,
@@ -103,9 +120,58 @@ def apply_text_overlay(
     )
     run_ffmpeg([
         "-i", str(input_video),
-        "-vf", vf,
+        "-vf", build_drawtext_filter(config),
         "-an",
         *enc,
         str(output_video),
     ])
+
+
+def _apply_pillow_overlay(
+    input_video: Path,
+    output_video: Path,
+    config: VideoConfig,
+    log: LogFn = None,
+) -> None:
+    if log:
+        log("  drawtext yok — Pillow overlay kullaniliyor")
+
+    enc = video_encode_args(
+        crf=config.crf,
+        preset=config.encode_preset,
+        h264_level=config.h264_level,
+    )
+
+    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
+        png_path = Path(tmp.name)
+
+    try:
+        _render_text_overlay_png(config, png_path)
+        run_ffmpeg([
+            "-i", str(input_video),
+            "-i", str(png_path),
+            "-filter_complex", "overlay=(W-w)/2:(H-h)/2",
+            "-an",
+            *enc,
+            str(output_video),
+        ])
+    finally:
+        png_path.unlink(missing_ok=True)
+
+
+def apply_text_overlay(
+    input_video: Path,
+    output_video: Path,
+    config: VideoConfig,
+    log: LogFn = None,
+) -> Path:
+    """Videonun ortasina metin yazar."""
+    if log:
+        log(f"  Metin katmani: \"{config.overlay_text.strip().upper()}\" (ortada)")
+
+    if has_ffmpeg_filter("drawtext"):
+        _apply_drawtext_overlay(input_video, output_video, config)
+    else:
+        _apply_pillow_overlay(input_video, output_video, config, log=log)
+
     return output_video
